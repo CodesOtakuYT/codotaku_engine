@@ -12,6 +12,8 @@ struct ImageState {
 
     static ImageState clear();
 
+    static ImageState render();
+
     static ImageState present();
 };
 
@@ -28,7 +30,7 @@ class Renderer {
 public:
     Renderer(Gpu &gpu, Window &window);
 
-    void render();
+    void render(vk::raii::Pipeline &graphicsPipeline, glm::vec4 clearColor);
 
 private:
     static constexpr size_t IN_FLIGHT_FRAME_COUNT = 2;

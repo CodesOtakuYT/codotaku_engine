@@ -21,5 +21,8 @@ public:
 private:
     std::optional<Window> window_;
     std::optional<Gpu> gpu_;
+    std::optional<Shader> vertex_shader_, fragment_shader_;
+    std::optional<vk::raii::PipelineLayout> pipeline_layout_;
+    std::optional<vk::raii::Pipeline> pipeline_;
     std::optional<Renderer> renderer_;
 };

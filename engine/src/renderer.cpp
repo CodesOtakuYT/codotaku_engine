@@ -17,6 +17,14 @@ ImageState ImageState::clear() {
     };
 }
 
+ImageState ImageState::render() {
+    return {
+        vk::ImageLayout::eColorAttachmentOptimal,
+        vk::PipelineStageFlagBits::eColorAttachmentOutput,
+        vk::AccessFlagBits::eColorAttachmentWrite
+    };
+}
+
 ImageState ImageState::present() {
     return {
         vk::ImageLayout::ePresentSrcKHR,
@@ -61,10 +69,10 @@ Renderer::Renderer(Gpu &gpu, Window &window)
     }
 }
 
-void Renderer::render() {
+void Renderer::render(vk::raii::Pipeline &graphicsPipeline, glm::vec4 clearColor) {
     auto &frame = frameResources_[frameIndex_];
     gpu_.waitForFence({*frame->inFlightFence_});
-    auto image = swapchain_.acquireImage(frame->imageAvailableSemaphore_);
+    auto [image, imageView] = swapchain_.acquireImage(frame->imageAvailableSemaphore_);
     gpu_.resetFence({*frame->inFlightFence_});
 
     frame->graphicsCommandBuffer_.reset();
@@ -73,17 +81,32 @@ void Renderer::render() {
 
     frame->transitionImageState(image,
                                 ImageState::none(),
-                                ImageState::clear());
+                                ImageState::render());
 
-    frame->graphicsCommandBuffer_.clearColorImage(image, vk::ImageLayout::eTransferDstOptimal,
-                                                  vk::ClearColorValue(std::array{1.f, 0.f, 0.f, 1.0f}),
-                                                  vk::ImageSubresourceRange{}
-                                                  .setAspectMask(vk::ImageAspectFlagBits::eColor)
-                                                  .setLevelCount(1)
-                                                  .setLayerCount(1));
+    frame->graphicsCommandBuffer_.beginRendering(vk::RenderingInfo{}
+        .setRenderArea(vk::Rect2D{}
+            .setExtent({800, 600}))
+        .setLayerCount(1)
+        .setColorAttachments(vk::RenderingAttachmentInfo{}
+            .setImageView(*imageView)
+            .setImageLayout(vk::ImageLayout::eColorAttachmentOptimal)
+            .setLoadOp(vk::AttachmentLoadOp::eClear)
+            .setClearValue(vk::ClearValue{}
+                .setColor(
+                    vk::ClearColorValue{
+                        std::array{clearColor[0], clearColor[1], clearColor[2], clearColor[3]}
+                    }))));
+
+    frame->graphicsCommandBuffer_.setViewport(0, vk::Viewport{}.setWidth(800.0f)
+                                              .setHeight(600.0f)
+                                              .setMaxDepth(1.0f));
+    frame->graphicsCommandBuffer_.setScissor(0, vk::Rect2D{}.setOffset({0, 0}).setExtent({800, 600}));
+    frame->graphicsCommandBuffer_.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
+    frame->graphicsCommandBuffer_.draw(3, 1, 0, 0);
+    frame->graphicsCommandBuffer_.endRendering();
 
     frame->transitionImageState(image,
-                                ImageState::clear(),
+                                ImageState::render(),
                                 ImageState::present());
 
     frame->graphicsCommandBuffer_.end();

@@ -39,8 +39,10 @@ Gpu::Gpu(Window &compatibleWindow)
     std::array requiredExtensions = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
     };
+    vk::StructureChain<vk::DeviceCreateInfo, vk::PhysicalDeviceVulkan13Features> device_create_info;
+    device_create_info.get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering = true;
 
-    device_.emplace(*physicalDevice_, vk::DeviceCreateInfo{}
+    device_.emplace(*physicalDevice_, device_create_info.get<vk::DeviceCreateInfo>()
                     .setQueueCreateInfos({
                         vk::DeviceQueueCreateInfo{}
                         .setQueueFamilyIndex(graphics_queue_family_index_)
@@ -57,11 +59,26 @@ auto Gpu::createSwapchain(vk::raii::SurfaceKHR &surface, glm::ivec2 size) -> Swa
         .setClipped(true)
         .setImageFormat(vk::Format::eR8G8B8A8Srgb)
         .setImageArrayLayers(1)
-        .setImageUsage(vk::ImageUsageFlagBits::eTransferDst)
+        .setImageUsage(vk::ImageUsageFlagBits::eColorAttachment)
         .setImageExtent(vk::Extent2D{}.setWidth(size[0]).setHeight(size[1]))
         .setMinImageCount(surfaceCapabilities.minImageCount + 1)
     };
     return {*this, std::move(swapchain_)};
+}
+
+auto Gpu::createImageView(vk::Image image, vk::Format format) -> vk::raii::ImageView {
+    return {
+        *device_,
+        vk::ImageViewCreateInfo{}
+        .setImage(image)
+        .setViewType(vk::ImageViewType::e2D)
+        .setFormat(format)
+        .setSubresourceRange(
+            vk::ImageSubresourceRange{}
+            .setAspectMask(vk::ImageAspectFlagBits::eColor)
+            .setLevelCount(1)
+            .setLayerCount(1))
+    };
 }
 
 auto Gpu::createSemaphore() -> vk::raii::Semaphore {
@@ -118,4 +135,51 @@ auto Gpu::submitCommandBuffer(vk::raii::CommandBuffer &commandBuffer,
 
 uint32_t Gpu::GetGraphicsQueueFamilyIndex() {
     return graphics_queue_family_index_;
+}
+
+auto Gpu::waitIdle() -> void {
+    device_->waitIdle();
+}
+
+auto Gpu::createPipelineLayout() -> vk::raii::PipelineLayout {
+    return device_->createPipelineLayout(vk::PipelineLayoutCreateInfo{});
+}
+
+auto Gpu::createGraphicsPipeline(vk::raii::PipelineLayout &pipeline_layout, Shader &vertexShader,
+                                 Shader &fragmentShader) -> vk::raii::Pipeline {
+    auto stages = std::array{
+        vk::PipelineShaderStageCreateInfo{}
+        .setStage(vertexShader.stage)
+        .setModule(vertexShader.module)
+        .setPName("main"),
+        vk::PipelineShaderStageCreateInfo{}
+        .setStage(fragmentShader.stage)
+        .setModule(fragmentShader.module)
+        .setPName("main"),
+    };
+    std::array dynamicStates{
+        vk::DynamicState::eViewport,
+        vk::DynamicState::eScissor,
+    };
+    auto vertexInputState = vk::PipelineVertexInputStateCreateInfo{};
+    auto multipleSampleState = vk::PipelineMultisampleStateCreateInfo{}.setRasterizationSamples(
+        vk::SampleCountFlagBits::e1);
+    auto rasterizationState = vk::PipelineRasterizationStateCreateInfo{}.setLineWidth(1);
+    auto input_assembly_state = vk::PipelineInputAssemblyStateCreateInfo{}
+            .setTopology(vk::PrimitiveTopology::eTriangleList);
+    auto viewportState = vk::PipelineViewportStateCreateInfo{}
+            .setViewportCount(1)
+            .setScissorCount(1);
+    return device_->createGraphicsPipeline(nullptr, vk::GraphicsPipelineCreateInfo{}
+                                           .setStages(stages)
+                                           .setLayout(pipeline_layout)
+                                           .setPDynamicState(
+                                               &vk::PipelineDynamicStateCreateInfo{}.setDynamicStates(dynamicStates)
+                                           )
+                                           .setPVertexInputState(&vertexInputState)
+                                           .setPMultisampleState(&multipleSampleState)
+                                           .setPRasterizationState(&rasterizationState)
+                                           .setPInputAssemblyState(&input_assembly_state)
+                                           .setPViewportState(&viewportState)
+    );
 }
