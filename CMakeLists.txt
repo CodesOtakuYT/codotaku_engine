@@ -3,9 +3,6 @@ project(codotaku_engine)
 
 set(CMAKE_CXX_STANDARD 23)
 
-add_compile_options(-g3 -O0 -fno-omit-frame-pointer -fno-inline)
-
-
 add_subdirectory(engine)
 
 if (${PROJECT_IS_TOP_LEVEL})
