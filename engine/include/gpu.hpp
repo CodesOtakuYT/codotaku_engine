@@ -1,16 +1,38 @@
 #pragma once
 #include <filesystem>
-#include <fstream>
 #include <vulkan/vulkan_raii.hpp>
 
 #include "swapchain.hpp"
 #include "window.hpp"
 #include "shaderc/shaderc.hpp"
 
+#define VMA_STATIC_VULKAN_FUNCTIONS 0
+#define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
+#include "vk_mem_alloc.h"
+
 struct Shader {
     std::vector<uint32_t> code;
     vk::raii::ShaderModule module;
     vk::ShaderStageFlagBits stage;
+};
+
+struct VmaAllocationDeleter {
+    VmaAllocator allocator_{};
+
+    using pointer = VmaAllocation;
+
+    void operator()(VmaAllocation allocation) const noexcept {
+        if (allocation && allocator_) {
+            vmaFreeMemory(allocator_, allocation);
+        }
+    }
+};
+
+using UniqueVmaAllocation = std::unique_ptr<VmaAllocation, VmaAllocationDeleter>;
+
+struct Buffer {
+    vk::raii::Buffer buffer;
+    UniqueVmaAllocation allocation;
 };
 
 class Gpu {
@@ -44,44 +66,7 @@ public:
                              vk::raii::Semaphore &signalSemaphore, const vk::PipelineStageFlags *waitDstStageMask,
                              vk::raii::Fence &fence) -> void;
 
-    auto compileShader(const std::filesystem::path &path) -> Shader {
-        std::ifstream file{path, std::ios::binary | std::ios::ate};
-        if (!file.is_open())
-            throw std::runtime_error("Failed to open shader file: " + path.string());
-        std::streamsize size = file.tellg();
-        file.seekg(0, std::ios::beg);
-        std::vector<char> buffer(size);
-        if (!file.read(buffer.data(), size))
-            throw std::runtime_error("Failed to read shader file: " + path.string());
-
-        shaderc_shader_kind shader_kind;
-        vk::ShaderStageFlagBits stage;
-        if (path.extension() == ".vert") {
-            shader_kind = shaderc_glsl_vertex_shader;
-            stage = vk::ShaderStageFlagBits::eVertex;
-        } else if (path.extension() == ".frag") {
-            shader_kind = shaderc_glsl_fragment_shader;
-            stage = vk::ShaderStageFlagBits::eFragment;
-        } else if (path.extension() == ".comp") {
-            shader_kind = shaderc_glsl_compute_shader;
-            stage = vk::ShaderStageFlagBits::eCompute;
-        } else
-            throw std::runtime_error("Unsupported shader extension: " + path.string());
-
-        auto result = shaderCompiler_.CompileGlslToSpv(buffer.data(), buffer.size(),
-                                                       shader_kind, path.string().c_str());
-        if (result.GetCompilationStatus() != shaderc_compilation_status_success)
-            throw std::runtime_error("Failed to compile shader: " + result.GetErrorMessage());
-
-        std::vector code(result.cbegin(), result.cend());
-        auto module{device_->createShaderModule(vk::ShaderModuleCreateInfo{}.setCode(code))};
-
-        return {
-            std::move(code),
-            std::move(module),
-            stage,
-        };
-    }
+    auto compileShader(const std::filesystem::path &path) -> Shader;
 
     uint32_t GetGraphicsQueueFamilyIndex();
 
@@ -90,7 +75,12 @@ public:
     auto createPipelineLayout() -> vk::raii::PipelineLayout;
 
     auto createGraphicsPipeline(vk::raii::PipelineLayout &pipeline_layout, Shader &vertexShader,
-                                Shader &fragmentShader) -> vk::raii::Pipeline;
+                                Shader &fragmentShader,
+                                std::span<const vk::VertexInputAttributeDescription> attribute_descriptions,
+                                std::span<const vk::
+                                    VertexInputBindingDescription> binding_descriptions) -> vk::raii::Pipeline;
+
+    auto createStagingBuffer(std::span<const std::byte> data, vk::BufferUsageFlags buffer_usage_flags) -> Buffer;
 
 private:
     shaderc::Compiler shaderCompiler_;
@@ -100,4 +90,7 @@ private:
     uint32_t graphics_queue_family_index_;
     std::optional<vk::raii::Device> device_;
     std::optional<vk::raii::Queue> queue_;
+    std::unique_ptr<std::remove_pointer_t<VmaAllocator>, decltype(&vmaDestroyAllocator)> allocator_{
+        nullptr, vmaDestroyAllocator
+    };
 };

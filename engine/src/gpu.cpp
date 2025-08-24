@@ -1,6 +1,12 @@
+#include <fstream>
 #include <functional>
 #include <gpu.hpp>
 #include <ranges>
+
+#define VMA_STATIC_VULKAN_FUNCTIONS 0
+#define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
+#define VMA_IMPLEMENTATION
+#include "vk_mem_alloc.h"
 
 auto makeInstance(vk::raii::Context &context, std::span<const char * const> requiredExtensions) -> vk::raii::Instance {
     return {
@@ -49,6 +55,22 @@ Gpu::Gpu(Window &compatibleWindow)
                         .setQueuePriorities(priority)
                     }).setPEnabledExtensionNames(requiredExtensions));
     queue_.emplace(*device_, graphics_queue_family_index_, 0);
+
+    VmaVulkanFunctions vulkanFunctions = {};
+    vulkanFunctions.vkGetInstanceProcAddr = instance_.getDispatcher()->vkGetInstanceProcAddr;
+    vulkanFunctions.vkGetDeviceProcAddr = device_->getDispatcher()->vkGetDeviceProcAddr;
+
+    VmaAllocatorCreateInfo allocatorCreateInfo = {};
+    allocatorCreateInfo.vulkanApiVersion = VK_API_VERSION_1_4;
+    allocatorCreateInfo.physicalDevice = **physicalDevice_;
+    allocatorCreateInfo.device = **device_;
+    allocatorCreateInfo.instance = *instance_;
+    allocatorCreateInfo.pVulkanFunctions = &vulkanFunctions;
+
+    VmaAllocator allocator;
+    if (vmaCreateAllocator(&allocatorCreateInfo, &allocator) != VK_SUCCESS)
+        throw std::runtime_error("Failed to create VMA allocator");
+    allocator_.reset(allocator);
 }
 
 auto Gpu::createSwapchain(vk::raii::SurfaceKHR &surface, glm::ivec2 size) -> Swapchain {
@@ -104,7 +126,8 @@ auto Gpu::allocateCommandBuffers(vk::raii::CommandPool &commandPool,
     };
 }
 
-auto Gpu::present(vk::raii::SwapchainKHR &swapchain, uint32_t imageIndex, vk::raii::Semaphore &waitSemaphore) -> void {
+auto Gpu::present(vk::raii::SwapchainKHR &swapchain, uint32_t imageIndex,
+                  vk::raii::Semaphore &waitSemaphore) -> void {
     auto result = queue_->presentKHR(
         vk::PresentInfoKHR{}
         .setSwapchains(*swapchain)
@@ -133,6 +156,45 @@ auto Gpu::submitCommandBuffer(vk::raii::CommandBuffer &commandBuffer,
         .setPWaitDstStageMask(waitDstStageMask), fence);
 }
 
+auto Gpu::compileShader(const std::filesystem::path &path) -> Shader {
+    std::ifstream file{path, std::ios::binary | std::ios::ate};
+    if (!file.is_open())
+        throw std::runtime_error("Failed to open shader file: " + path.string());
+    std::streamsize size = file.tellg();
+    file.seekg(0, std::ios::beg);
+    std::vector<char> buffer(size);
+    if (!file.read(buffer.data(), size))
+        throw std::runtime_error("Failed to read shader file: " + path.string());
+
+    shaderc_shader_kind shader_kind;
+    vk::ShaderStageFlagBits stage;
+    if (path.extension() == ".vert") {
+        shader_kind = shaderc_glsl_vertex_shader;
+        stage = vk::ShaderStageFlagBits::eVertex;
+    } else if (path.extension() == ".frag") {
+        shader_kind = shaderc_glsl_fragment_shader;
+        stage = vk::ShaderStageFlagBits::eFragment;
+    } else if (path.extension() == ".comp") {
+        shader_kind = shaderc_glsl_compute_shader;
+        stage = vk::ShaderStageFlagBits::eCompute;
+    } else
+        throw std::runtime_error("Unsupported shader extension: " + path.string());
+
+    auto result = shaderCompiler_.CompileGlslToSpv(buffer.data(), buffer.size(),
+                                                   shader_kind, path.string().c_str());
+    if (result.GetCompilationStatus() != shaderc_compilation_status_success)
+        throw std::runtime_error("Failed to compile shader: " + result.GetErrorMessage());
+
+    std::vector code(result.cbegin(), result.cend());
+    auto module{device_->createShaderModule(vk::ShaderModuleCreateInfo{}.setCode(code))};
+
+    return {
+        std::move(code),
+        std::move(module),
+        stage,
+    };
+}
+
 uint32_t Gpu::GetGraphicsQueueFamilyIndex() {
     return graphics_queue_family_index_;
 }
@@ -146,7 +208,10 @@ auto Gpu::createPipelineLayout() -> vk::raii::PipelineLayout {
 }
 
 auto Gpu::createGraphicsPipeline(vk::raii::PipelineLayout &pipeline_layout, Shader &vertexShader,
-                                 Shader &fragmentShader) -> vk::raii::Pipeline {
+                                 Shader &fragmentShader,
+                                 std::span<const vk::VertexInputAttributeDescription> attribute_descriptions,
+                                 std::span<const vk::VertexInputBindingDescription> binding_descriptions) ->
+    vk::raii::Pipeline {
     auto stages = std::array{
         vk::PipelineShaderStageCreateInfo{}
         .setStage(vertexShader.stage)
@@ -161,7 +226,10 @@ auto Gpu::createGraphicsPipeline(vk::raii::PipelineLayout &pipeline_layout, Shad
         vk::DynamicState::eViewport,
         vk::DynamicState::eScissor,
     };
-    auto vertexInputState = vk::PipelineVertexInputStateCreateInfo{};
+    auto vertexInputState = vk::PipelineVertexInputStateCreateInfo{}
+            .setVertexAttributeDescriptions(
+                attribute_descriptions)
+            .setVertexBindingDescriptions(binding_descriptions);
     auto multipleSampleState = vk::PipelineMultisampleStateCreateInfo{}.setRasterizationSamples(
         vk::SampleCountFlagBits::e1);
     auto rasterizationState = vk::PipelineRasterizationStateCreateInfo{}.setLineWidth(1);
@@ -182,4 +250,23 @@ auto Gpu::createGraphicsPipeline(vk::raii::PipelineLayout &pipeline_layout, Shad
                                            .setPInputAssemblyState(&input_assembly_state)
                                            .setPViewportState(&viewportState)
     );
+}
+
+auto Gpu::createStagingBuffer(std::span<const std::byte> data, vk::BufferUsageFlags buffer_usage_flags) -> Buffer {
+    VkBufferCreateInfo bufCreateInfo = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bufCreateInfo.size = data.size();
+    bufCreateInfo.usage = static_cast<VkBufferUsageFlags>(buffer_usage_flags);
+    VmaAllocationCreateInfo allocCreateInfo = {};
+    allocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO;
+    allocCreateInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                            VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+    VkBuffer buf;
+    VmaAllocation alloc;
+    VmaAllocationInfo allocInfo;
+    vmaCreateBuffer(allocator_.get(), &bufCreateInfo, &allocCreateInfo, &buf, &alloc, &allocInfo);
+
+    std::memcpy(allocInfo.pMappedData, data.data(), data.size());
+
+    return Buffer{vk::raii::Buffer{*device_, buf}, UniqueVmaAllocation{alloc, VmaAllocationDeleter{allocator_.get()}}};
 }

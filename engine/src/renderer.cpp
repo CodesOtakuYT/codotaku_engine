@@ -69,7 +69,8 @@ Renderer::Renderer(Gpu &gpu, Window &window)
     }
 }
 
-void Renderer::render(vk::raii::Pipeline &graphicsPipeline, glm::vec4 clearColor) {
+void Renderer::render(vk::raii::Pipeline &graphicsPipeline, glm::vec4 clearColor, Buffer &vertex_buffer,
+                      Buffer &index_buffer, uint32_t indexCount) {
     auto &frame = frameResources_[frameIndex_];
     gpu_.waitForFence({*frame->inFlightFence_});
     auto [image, imageView] = swapchain_.acquireImage(frame->imageAvailableSemaphore_);
@@ -102,7 +103,9 @@ void Renderer::render(vk::raii::Pipeline &graphicsPipeline, glm::vec4 clearColor
                                               .setMaxDepth(1.0f));
     frame->graphicsCommandBuffer_.setScissor(0, vk::Rect2D{}.setOffset({0, 0}).setExtent({800, 600}));
     frame->graphicsCommandBuffer_.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
-    frame->graphicsCommandBuffer_.draw(3, 1, 0, 0);
+    frame->graphicsCommandBuffer_.bindVertexBuffers(0, {*vertex_buffer.buffer}, {0});
+    frame->graphicsCommandBuffer_.bindIndexBuffer(index_buffer.buffer, 0, vk::IndexType::eUint32);
+    frame->graphicsCommandBuffer_.drawIndexed(indexCount, 1, 0, 0, 0);
     frame->graphicsCommandBuffer_.endRendering();
 
     frame->transitionImageState(image,

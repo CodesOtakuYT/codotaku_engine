@@ -12,5 +12,8 @@
   }, {
     "name" : "shaderc",
     "version>=" : "2025.2"
+  }, {
+    "name" : "vulkan-memory-allocator",
+    "version>=" : "3.3.0"
   } ]
 }
