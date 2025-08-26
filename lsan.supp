@@ -1,0 +1,3 @@
+leak:dbus_message_new_empty_header
+leak:SDL_Vulkan_CreateInstanceExtensionsList
+leak:SDL_Vulkan_LoadLibrary

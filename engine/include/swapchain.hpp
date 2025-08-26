@@ -1,20 +1,20 @@
 #pragma once
 #include <vulkan/vulkan_raii.hpp>
 
-class Gpu;
+class gpu;
 
-class Swapchain {
+class swapchain {
 public:
-    Swapchain(Gpu &gpu, vk::raii::SwapchainKHR swapchain);
+    swapchain(gpu &gpu, vk::raii::SwapchainKHR swapchain);
 
-    auto acquireImage(vk::Semaphore imageAcquiredSemaphore) -> std::pair<vk::Image, vk::raii::ImageView &>;
+    auto acquire_image(vk::Semaphore image_acquired_semaphore) -> std::pair<vk::Image, vk::raii::ImageView &>;
 
-    auto present(vk::raii::Semaphore &waitSemaphore) -> void;
+    auto present(vk::raii::Semaphore const &wait_semaphore) const -> void;
 
 private:
-    Gpu &gpu_;
+    gpu &gpu_;
     vk::raii::SwapchainKHR swapchain_;
     std::vector<vk::Image> images_;
-    std::vector<vk::raii::ImageView> imageViews_;
-    uint32_t imageIndex_ = 0;
+    std::vector<vk::raii::ImageView> image_views_;
+    uint32_t image_index_ = 0;
 };

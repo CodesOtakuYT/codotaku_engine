@@ -1,26 +1,33 @@
-#include <memory>
 #include <SDL3/SDL_main.h>
+
+#include <memory>
 
 #include "app.hpp"
 
-SDL_AppResult SDL_AppInit(void **appstate, const int argc, char *argv[]) {
-    auto app = std::make_unique<App>(std::span{argv, static_cast<std::size_t>(argc)});
-    const auto result = app->Init();
-    *appstate = app.release();
-    return result;
+// ReSharper disable once CppInconsistentNaming
+auto SDL_AppInit(void **appstate, int const argc, char *argv[])
+    -> SDL_AppResult {
+  auto app_ =
+      std::make_unique<app>(std::span{argv, static_cast<std::size_t>(argc)});
+  auto const result = app_->init();
+  *appstate = app_.release();
+  return result;
 }
 
-SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
-    auto app = static_cast<App *>(appstate);
-    return app->Event(event);
+// ReSharper disable once CppInconsistentNaming
+auto SDL_AppIterate(void *appstate) -> SDL_AppResult {
+  auto const app_ = static_cast<app *>(appstate);
+  return app_->iterate();
 }
 
-SDL_AppResult SDL_AppIterate(void *appstate) {
-    auto app = static_cast<App *>(appstate);
-    return app->Iterate();
+// ReSharper disable once CppInconsistentNaming
+auto SDL_AppEvent(void *appstate, SDL_Event *event) -> SDL_AppResult {
+  auto const app_ = static_cast<app *>(appstate);
+  return app_->event(event);
 }
 
-void SDL_AppQuit(void *appstate, SDL_AppResult result) {
-    std::unique_ptr<App> app{static_cast<App *>(appstate)};
-    app->Quit(result);
+// ReSharper disable once CppInconsistentNaming
+auto SDL_AppQuit(void *appstate, SDL_AppResult const result) -> void {
+  std::unique_ptr<app> const app_{static_cast<app *>(appstate)};
+  app_->quit(result);
 }

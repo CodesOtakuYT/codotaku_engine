@@ -3,29 +3,32 @@
 
 #include "gpu.hpp"
 
-struct FrameResources {
-    vk::raii::CommandBuffer graphicsCommandBuffer_;
-    vk::raii::Semaphore imageAvailableSemaphore_;
-    vk::raii::Semaphore renderFinishedSemaphore_;
-    vk::raii::Fence inFlightFence_;
+struct frame_resources {
+  vk::raii::CommandBuffer graphics_command_buffer;
+  vk::raii::Semaphore image_available_semaphore;
+  vk::raii::Semaphore render_finished_semaphore;
+  vk::raii::Fence in_flight_fence;
 };
 
-class Renderer {
-public:
-    Renderer(Gpu &gpu, Window &window);
+class renderer {
+ public:
+  renderer(gpu &gpu, window const &window);
 
-    void render(vk::raii::Pipeline &graphicsPipeline, vk::raii::PipelineLayout &graphicsPipelineLayout,
-                glm::vec4 clearColor, Mesh &mesh, std::span<Buffer> uniformBuffers,
-                std::span<const std::byte> uniform, Texture &texture);
+  auto render(vk::raii::Pipeline const &graphics_pipeline,
+              vk::raii::PipelineLayout const &graphics_pipeline_layout,
+              glm::vec4 clear_color, mesh &mesh,
+              std::span<buffer> uniform_buffers,
+              std::span<std::byte const> uniform, texture const &texture)
+      -> void;
 
-private:
-    static constexpr size_t IN_FLIGHT_FRAME_COUNT = 2;
+ private:
+  static constexpr size_t in_flight_frame_count = 2;
 
-    Gpu &gpu_;
-    vk::raii::SurfaceKHR surface_;
-    Swapchain swapchain_;
-    std::optional<vk::raii::CommandPool> graphicsCommandPool_;
-    std::array<std::optional<FrameResources>, IN_FLIGHT_FRAME_COUNT> frameResources_;
-    size_t frameIndex_ = 0;
+  gpu &gpu_;
+  vk::raii::SurfaceKHR surface_;
+  swapchain swapchain_;
+  std::optional<vk::raii::CommandPool> graphics_command_pool_;
+  std::array<std::optional<frame_resources>, in_flight_frame_count>
+      frame_resources_;
+  size_t frame_index_ = 0;
 };
-

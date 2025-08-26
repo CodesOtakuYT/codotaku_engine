@@ -1,45 +1,51 @@
 #include "window.hpp"
+
 #include <SDL3/SDL_vulkan.h>
 
-class SDLException final : public std::runtime_error {
-public:
-    explicit SDLException(std::string_view message) : std::runtime_error(
-        std::format("{}: {}", message, SDL_GetError())) {
-    }
+class sdl_exception final : public std::runtime_error {
+ public:
+  explicit sdl_exception(std::string_view message)
+      : std::runtime_error(std::format("{}: {}", message, SDL_GetError())) {}
 };
 
-Window::Window(std::string const &title, glm::ivec2 size) : window(
-    SDL_CreateWindow(title.c_str(), size.x, size.y, SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE),
-    SDL_DestroyWindow) {
-    if (!window)
-        throw SDLException("Failed to create window");
+window::window(std::string const &title, glm::ivec2 const size)
+    : window_(SDL_CreateWindow(
+                  title.c_str(), size.x, size.y,
+                  SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE),
+              SDL_DestroyWindow) {
+  if (!window_) throw sdl_exception("Failed to create window");
 }
 
-vk::raii::SurfaceKHR Window::CreateSurface(vk::raii::Instance &instance) {
-    VkSurfaceKHR surface;
-    if (!SDL_Vulkan_CreateSurface(window.get(), *instance, nullptr, &surface))
-        throw SDLException("Failed to create window vulkan surface");
-    return {instance, surface};
+auto window::create_surface(vk::raii::Instance &instance) const
+    -> vk::raii::SurfaceKHR {
+  VkSurfaceKHR surface;
+  if (!SDL_Vulkan_CreateSurface(window_.get(), *instance, nullptr, &surface))
+    throw sdl_exception("Failed to create window vulkan surface");
+  return {instance, surface};
 }
 
-std::span<const char * const> Window::GetInstanceRequiredExtensions() {
-    uint32_t count;
-    return {SDL_Vulkan_GetInstanceExtensions(&count), count};
+auto window::get_instance_required_extensions()
+    -> std::span<char const *const> {
+  uint32_t count;
+  return {SDL_Vulkan_GetInstanceExtensions(&count), count};
 }
 
-bool Window::SupportPresentation(vk::raii::Instance &instance, vk::raii::PhysicalDevice &physicalDevice,
-                                 uint32_t queueFamilyIndex) {
-    return SDL_Vulkan_GetPresentationSupport(*instance, *physicalDevice, queueFamilyIndex);
+auto window::support_presentation(
+    vk::raii::Instance const &instance,
+    vk::raii::PhysicalDevice const &physical_device,
+    uint32_t const queue_family_index) -> bool {
+  return SDL_Vulkan_GetPresentationSupport(*instance, *physical_device,
+                                           queue_family_index);
 }
 
-void Window::Show() {
-    if (!SDL_ShowWindow(window.get()))
-        throw SDLException("Failed to show window");
+auto window::show() const -> void {
+  if (!SDL_ShowWindow(window_.get()))
+    throw sdl_exception("Failed to show window");
 }
 
-glm::ivec2 Window::GetSize() {
-    int width, height;
-    if (!SDL_GetWindowSizeInPixels(window.get(), &width, &height))
-        throw SDLException("Failed to get window size");
-    return {width, height};
+auto window::get_size() const -> glm::ivec2 {
+  int width, height;
+  if (!SDL_GetWindowSizeInPixels(window_.get(), &width, &height))
+    throw sdl_exception("Failed to get window size");
+  return {width, height};
 }
