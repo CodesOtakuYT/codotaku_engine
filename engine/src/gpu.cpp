@@ -2,11 +2,47 @@
 #include <functional>
 #include <gpu.hpp>
 #include <ranges>
+#include <print>
+#include <SDL3_image/SDL_image.h>
 
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
 #define VMA_IMPLEMENTATION
+#include <iostream>
+
 #include "vk_mem_alloc.h"
+
+ImageState ImageState::none() {
+    return {
+        vk::ImageLayout::eUndefined,
+        vk::PipelineStageFlagBits::eTopOfPipe,
+        {}
+    };
+}
+
+ImageState ImageState::clear() {
+    return {
+        vk::ImageLayout::eTransferDstOptimal,
+        vk::PipelineStageFlagBits::eTransfer,
+        vk::AccessFlagBits::eTransferWrite
+    };
+}
+
+ImageState ImageState::render() {
+    return {
+        vk::ImageLayout::eColorAttachmentOptimal,
+        vk::PipelineStageFlagBits::eColorAttachmentOutput,
+        vk::AccessFlagBits::eColorAttachmentWrite
+    };
+}
+
+ImageState ImageState::present() {
+    return {
+        vk::ImageLayout::ePresentSrcKHR,
+        vk::PipelineStageFlagBits::eBottomOfPipe,
+        {}
+    };
+}
 
 auto makeInstance(vk::raii::Context &context, std::span<const char * const> requiredExtensions) -> vk::raii::Instance {
     return {
@@ -73,6 +109,9 @@ Gpu::Gpu(Window &compatibleWindow)
     if (vmaCreateAllocator(&allocatorCreateInfo, &allocator) != VK_SUCCESS)
         throw std::runtime_error("Failed to create VMA allocator");
     allocator_.reset(allocator);
+
+    command_pool_.emplace(createCommandPool(graphics_queue_family_index_));
+    command_buffers_.emplace(allocateCommandBuffers(*command_pool_, 1));
 }
 
 auto Gpu::createSwapchain(vk::raii::SurfaceKHR &surface, glm::ivec2 size) -> Swapchain {
@@ -197,6 +236,87 @@ auto Gpu::compileShader(const std::filesystem::path &path) -> Shader {
     };
 }
 
+auto Gpu::runCommands(const std::function<void(vk::raii::CommandBuffer &)> &f) -> void {
+    auto commandBuffer = &command_buffers_->front();
+    commandBuffer->begin(vk::CommandBufferBeginInfo{}.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+
+    f(*commandBuffer);
+
+    commandBuffer->end();
+    queue_->submit(vk::SubmitInfo{}.setCommandBuffers(**commandBuffer));
+    queue_->waitIdle();
+    commandBuffer->reset();
+}
+
+auto Gpu::loadTexture(const std::filesystem::path &path, vk::Sampler sampler) -> Texture {
+    auto initial_surface = IMG_Load(path.string().c_str());
+    if (!initial_surface)
+        throw std::runtime_error(std::format("Couldn't load image {}", path.string()));
+    auto surface = SDL_ConvertSurface(initial_surface, SDL_PIXELFORMAT_RGBA32);
+    if (!surface)
+        throw std::runtime_error(std::format("Couldn't convert image {}", path.string()));
+    SDL_DestroySurface(initial_surface);
+
+    size_t width = static_cast<size_t>(surface->w);
+    size_t height = static_cast<size_t>(surface->h);
+
+    auto stagingBuffer = createStagingBuffer(
+        std::as_bytes(std::span{
+            static_cast<std::byte *>(surface->pixels),
+            static_cast<size_t>(surface->w * surface->h * 4)
+        }),
+        vk::BufferUsageFlagBits::eTransferSrc);
+
+    SDL_DestroySurface(surface);
+
+    auto texture = createImage({static_cast<float>(width), static_cast<float>(height)},
+                               vk::Format::eR8G8B8A8Srgb,
+                               vk::ImageUsageFlagBits::eSampled, sampler);
+
+    runCommands([&](vk::raii::CommandBuffer &commandBuffer) {
+        transitionImageState(commandBuffer, texture.image, ImageState{
+                                 .layout = vk::ImageLayout::eUndefined,
+                                 .stage = vk::PipelineStageFlagBits::eTopOfPipe,
+                                 .access = {}
+                             },
+                             {
+                                 .layout = vk::ImageLayout::eTransferDstOptimal,
+                                 .stage = vk::PipelineStageFlagBits::eTransfer,
+                                 .access = vk::AccessFlagBits::eTransferWrite
+                             }
+        );
+        commandBuffer.copyBufferToImage(
+            *stagingBuffer.buffer,
+            texture.image,
+            vk::ImageLayout::eTransferDstOptimal,
+            vk::BufferImageCopy{}
+            .setImageSubresource(
+                vk::ImageSubresourceLayers{}
+                .setAspectMask(vk::ImageAspectFlagBits::eColor)
+                .setLayerCount(1))
+            .setImageExtent(
+                vk::Extent3D{}
+                .setWidth(width)
+                .setHeight(height)
+                .setDepth(1))
+        );
+        transitionImageState(commandBuffer, texture.image,
+                             {
+                                 .layout = vk::ImageLayout::eTransferDstOptimal,
+                                 .stage = vk::PipelineStageFlagBits::eTransfer,
+                                 .access = vk::AccessFlagBits::eTransferWrite
+                             },
+                             {
+                                 .layout = vk::ImageLayout::eShaderReadOnlyOptimal,
+                                 .stage = vk::PipelineStageFlagBits::eFragmentShader,
+                                 .access = vk::AccessFlagBits::eShaderRead
+                             }
+        );
+    });
+
+    return texture;
+}
+
 uint32_t Gpu::GetGraphicsQueueFamilyIndex() {
     return graphics_queue_family_index_;
 }
@@ -257,10 +377,91 @@ auto Gpu::createGraphicsPipeline(vk::raii::PipelineLayout &pipeline_layout, Shad
     );
 }
 
+auto Gpu::createImage(glm::vec2 size, vk::Format format, vk::ImageUsageFlags usage_flags,
+                      vk::Sampler sampler) -> Texture {
+    vk::ImageCreateInfo image_create_info{};
+    image_create_info.setImageType(vk::ImageType::e2D)
+            .setFormat(format)
+            .setUsage(vk::ImageUsageFlagBits::eTransferDst | usage_flags).
+            setExtent(vk::Extent3D{}
+                .setWidth(size[0])
+                .setHeight(size[1])
+                .setDepth(1))
+            .setArrayLayers(1)
+            .setMipLevels(1)
+            .setSamples(vk::SampleCountFlagBits::e1);
+    VmaAllocationCreateInfo allocCreateInfo = {};
+    allocCreateInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+
+    VkImage image;
+    VmaAllocation alloc;
+    VmaAllocationInfo allocInfo;
+    if (vmaCreateImage(allocator_.get(), &*image_create_info, &allocCreateInfo, &image, &alloc, &allocInfo) !=
+        VK_SUCCESS)
+        throw std::runtime_error("Failed to create image");
+
+    return {
+        vk::raii::Image{*device_, image},
+        UniqueVmaAllocation{alloc, VmaAllocationDeleter{allocator_.get()}},
+        createImageView(image, format),
+        sampler
+    };
+}
+
+auto Gpu::createBuffer(vk::DeviceSize buffer_size, vk::BufferUsageFlags buffer_usage_flags) -> Buffer {
+    VkBufferCreateInfo bufCreateInfo = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bufCreateInfo.size = buffer_size;
+    bufCreateInfo.usage = static_cast<VkBufferUsageFlags>(buffer_usage_flags | vk::BufferUsageFlagBits::eTransferDst);
+    VmaAllocationCreateInfo allocCreateInfo = {};
+    allocCreateInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+
+    VkBuffer buf;
+    VmaAllocation alloc;
+    VmaAllocationInfo allocInfo;
+    vmaCreateBuffer(allocator_.get(), &bufCreateInfo, &allocCreateInfo, &buf, &alloc, &allocInfo);
+
+    return {
+        vk::raii::Buffer{*device_, buf},
+        UniqueVmaAllocation{alloc, VmaAllocationDeleter{allocator_.get()}},
+        allocInfo
+    };
+}
+
+void Gpu::transitionImageState(vk::raii::CommandBuffer &command_buffer, vk::Image image, ImageState oldState,
+                               ImageState newState) {
+    command_buffer.pipelineBarrier(
+        oldState.stage,
+        newState.stage,
+        {},
+        {},
+        {},
+        vk::ImageMemoryBarrier{}
+        .setOldLayout(oldState.layout)
+        .setNewLayout(newState.layout)
+        .setSrcAccessMask(oldState.access)
+        .setDstAccessMask(newState.access)
+        .setImage(image)
+        .setSubresourceRange(
+            vk::ImageSubresourceRange{}
+            .setAspectMask(vk::ImageAspectFlagBits::eColor)
+            .setLevelCount(1)
+            .setLayerCount(1)));
+}
+
+auto Gpu::loadBuffer(std::span<const std::byte> data, vk::BufferUsageFlags buffer_usage_flags) -> Buffer {
+    auto stagingBuffer = createStagingBuffer(data, buffer_usage_flags);
+    auto buffer = createBuffer(data.size(), buffer_usage_flags);
+    runCommands([&](vk::raii::CommandBuffer &commandBuffer) {
+        commandBuffer.copyBuffer(*stagingBuffer.buffer, *buffer.buffer,
+                                 vk::BufferCopy{}.setSize(data.size()));
+    });
+    return buffer;
+}
+
 auto Gpu::createStagingBuffer(std::span<const std::byte> data, vk::BufferUsageFlags buffer_usage_flags) -> Buffer {
     VkBufferCreateInfo bufCreateInfo = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bufCreateInfo.size = data.size();
-    bufCreateInfo.usage = static_cast<VkBufferUsageFlags>(buffer_usage_flags);
+    bufCreateInfo.usage = static_cast<VkBufferUsageFlags>(buffer_usage_flags | vk::BufferUsageFlagBits::eTransferSrc);
     VmaAllocationCreateInfo allocCreateInfo = {};
     allocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO;
     allocCreateInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
@@ -289,3 +490,12 @@ auto Gpu::createDescriptorSetLayout(
     };
 }
 
+auto Gpu::createSampler() -> vk::raii::Sampler {
+    return {
+        *device_, vk::SamplerCreateInfo{}
+        .setMagFilter(vk::Filter::eLinear)
+        .setMinFilter(vk::Filter::eLinear)
+        .setCompareOp(vk::CompareOp::eAlways)
+        .setMipmapMode(vk::SamplerMipmapMode::eLinear)
+    };
+}

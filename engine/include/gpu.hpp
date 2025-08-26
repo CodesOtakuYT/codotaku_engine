@@ -5,6 +5,7 @@
 #include "swapchain.hpp"
 #include "window.hpp"
 #include "shaderc/shaderc.hpp"
+#include <functional>
 
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
@@ -34,6 +35,33 @@ struct Buffer {
     vk::raii::Buffer buffer;
     UniqueVmaAllocation allocation;
     VmaAllocationInfo allocation_info;
+};
+
+struct Texture {
+    vk::raii::Image image;
+    UniqueVmaAllocation allocation;
+    vk::raii::ImageView image_view;
+    vk::Sampler sampler;
+};
+
+struct Mesh {
+    Buffer vertex_buffer;
+    Buffer index_buffer;
+    uint32_t index_count;
+};
+
+struct ImageState {
+    vk::ImageLayout layout;
+    vk::PipelineStageFlags stage;
+    vk::AccessFlags access;
+
+    static ImageState none();
+
+    static ImageState clear();
+
+    static ImageState render();
+
+    static ImageState present();
 };
 
 class Gpu {
@@ -69,6 +97,12 @@ public:
 
     auto compileShader(const std::filesystem::path &path) -> Shader;
 
+    auto runCommands(const std::function<void(vk::raii::CommandBuffer &)> &f) -> void;
+
+    auto loadBuffer(std::span<const std::byte> data, vk::BufferUsageFlags buffer_usage_flags) -> Buffer;
+
+    auto loadTexture(const std::filesystem::path &path, vk::Sampler sampler) -> Texture;
+
     uint32_t GetGraphicsQueueFamilyIndex();
 
     auto waitIdle() -> void;
@@ -86,6 +120,27 @@ public:
 
     auto createDescriptorSetLayout(std::span<vk::DescriptorSetLayoutBinding> bindings) -> vk::raii::DescriptorSetLayout;
 
+    auto createSampler() -> vk::raii::Sampler;
+
+    auto createImage(glm::vec2 size, vk::Format format, vk::ImageUsageFlags usage_flags,
+                     vk::Sampler sampler) -> Texture;
+
+    auto createBuffer(vk::DeviceSize buffer_size, vk::BufferUsageFlags buffer_usage_flags) -> Buffer;
+
+    void transitionImageState(vk::raii::CommandBuffer &command_buffer, vk::Image image, ImageState oldState,
+                              ImageState newState);
+
+    template<typename Vertex>
+    auto loadMesh(std::span<Vertex> vertices, std::span<const uint32_t> indices) -> Mesh {
+        static_assert(std::is_trivially_copyable_v<Vertex>);
+
+        return {
+            loadBuffer(std::as_bytes(vertices), vk::BufferUsageFlagBits::eVertexBuffer),
+            loadBuffer(std::as_bytes(indices), vk::BufferUsageFlagBits::eIndexBuffer),
+            static_cast<uint32_t>(indices.size())
+        };
+    }
+
 private:
     shaderc::Compiler shaderCompiler_;
     vk::raii::Context context_;
@@ -94,6 +149,8 @@ private:
     uint32_t graphics_queue_family_index_;
     std::optional<vk::raii::Device> device_;
     std::optional<vk::raii::Queue> queue_;
+    std::optional<vk::raii::CommandPool> command_pool_;
+    std::optional<vk::raii::CommandBuffers> command_buffers_;
     std::unique_ptr<std::remove_pointer_t<VmaAllocator>, decltype(&vmaDestroyAllocator)> allocator_{
         nullptr, vmaDestroyAllocator
     };

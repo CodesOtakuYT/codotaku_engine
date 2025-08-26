@@ -1,58 +1,6 @@
 #include <ranges>
 #include <renderer.hpp>
 
-ImageState ImageState::none() {
-    return {
-        vk::ImageLayout::eUndefined,
-        vk::PipelineStageFlagBits::eTopOfPipe,
-        {}
-    };
-}
-
-ImageState ImageState::clear() {
-    return {
-        vk::ImageLayout::eTransferDstOptimal,
-        vk::PipelineStageFlagBits::eTransfer,
-        vk::AccessFlagBits::eTransferWrite
-    };
-}
-
-ImageState ImageState::render() {
-    return {
-        vk::ImageLayout::eColorAttachmentOptimal,
-        vk::PipelineStageFlagBits::eColorAttachmentOutput,
-        vk::AccessFlagBits::eColorAttachmentWrite
-    };
-}
-
-ImageState ImageState::present() {
-    return {
-        vk::ImageLayout::ePresentSrcKHR,
-        vk::PipelineStageFlagBits::eBottomOfPipe,
-        {}
-    };
-}
-
-void FrameResources::transitionImageState(vk::Image image, ImageState oldState, ImageState newState) {
-    graphicsCommandBuffer_.pipelineBarrier(
-        oldState.stage,
-        newState.stage,
-        {},
-        {},
-        {},
-        vk::ImageMemoryBarrier{}
-        .setOldLayout(oldState.layout)
-        .setNewLayout(newState.layout)
-        .setSrcAccessMask(oldState.access)
-        .setDstAccessMask(newState.access)
-        .setImage(image)
-        .setSubresourceRange(
-            vk::ImageSubresourceRange{}
-            .setAspectMask(vk::ImageAspectFlagBits::eColor)
-            .setLevelCount(1)
-            .setLayerCount(1)));
-}
-
 Renderer::Renderer(Gpu &gpu, Window &window)
     : gpu_(gpu),
       surface_{gpu.createSurface(window)},
@@ -70,9 +18,8 @@ Renderer::Renderer(Gpu &gpu, Window &window)
 }
 
 void Renderer::render(vk::raii::Pipeline &graphicsPipeline, vk::raii::PipelineLayout &graphicsPipelineLayout,
-                      glm::vec4 clearColor, Buffer &vertex_buffer,
-                      Buffer &index_buffer, uint32_t indexCount, std::span<Buffer> uniformBuffers,
-                      std::span<const std::byte> uniform) {
+                      glm::vec4 clearColor, Mesh &mesh, std::span<Buffer> uniformBuffers,
+                      std::span<const std::byte> uniform, Texture &texture) {
     auto &frame = frameResources_[frameIndex_];
     gpu_.waitForFence({*frame->inFlightFence_});
     auto [image, imageView] = swapchain_.acquireImage(frame->imageAvailableSemaphore_);
@@ -86,9 +33,9 @@ void Renderer::render(vk::raii::Pipeline &graphicsPipeline, vk::raii::PipelineLa
     frame->graphicsCommandBuffer_.begin(
         vk::CommandBufferBeginInfo{}.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
 
-    frame->transitionImageState(image,
-                                ImageState::none(),
-                                ImageState::render());
+    gpu_.transitionImageState(frame->graphicsCommandBuffer_, image,
+                              ImageState::none(),
+                              ImageState::render());
 
     frame->graphicsCommandBuffer_.beginRendering(vk::RenderingInfo{}
         .setRenderArea(vk::Rect2D{}
@@ -109,23 +56,32 @@ void Renderer::render(vk::raii::Pipeline &graphicsPipeline, vk::raii::PipelineLa
                                               .setMaxDepth(1.0f));
     frame->graphicsCommandBuffer_.setScissor(0, vk::Rect2D{}.setOffset({0, 0}).setExtent({800, 600}));
     frame->graphicsCommandBuffer_.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
-    frame->graphicsCommandBuffer_.bindVertexBuffers(0, {*vertex_buffer.buffer}, {0});
-    frame->graphicsCommandBuffer_.bindIndexBuffer(index_buffer.buffer, 0, vk::IndexType::eUint32);
-    vk::WriteDescriptorSet descriptor{};
-    descriptor
-            .setDescriptorType(vk::DescriptorType::eUniformBuffer)
-            .setDescriptorCount(1)
-            .setBufferInfo(vk::DescriptorBufferInfo{}
-                .setBuffer(uniformBuffer->buffer)
-                .setRange(vk::WholeSize));
+    frame->graphicsCommandBuffer_.bindVertexBuffers(0, {mesh.vertex_buffer.buffer}, {0});
+    frame->graphicsCommandBuffer_.bindIndexBuffer(mesh.index_buffer.buffer, 0, vk::IndexType::eUint32);
+    std::array descriptors{
+        vk::WriteDescriptorSet{}
+        .setDescriptorType(vk::DescriptorType::eUniformBuffer)
+        .setDescriptorCount(1)
+        .setBufferInfo(vk::DescriptorBufferInfo{}
+            .setBuffer(uniformBuffer->buffer)
+            .setRange(vk::WholeSize)),
+        vk::WriteDescriptorSet{}
+        .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+        .setDescriptorCount(1)
+        .setImageInfo(vk::DescriptorImageInfo{}
+            .setImageView(*texture.image_view)
+            .setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
+            .setSampler(texture.sampler))
+        .setDstBinding(1)
+    };
     frame->graphicsCommandBuffer_.pushDescriptorSet(vk::PipelineBindPoint::eGraphics, graphicsPipelineLayout, 0,
-                                                    descriptor);
-    frame->graphicsCommandBuffer_.drawIndexed(indexCount, 1, 0, 0, 0);
+                                                    descriptors);
+    frame->graphicsCommandBuffer_.drawIndexed(mesh.index_count, 1, 0, 0, 0);
     frame->graphicsCommandBuffer_.endRendering();
 
-    frame->transitionImageState(image,
-                                ImageState::render(),
-                                ImageState::present());
+    gpu_.transitionImageState(frame->graphicsCommandBuffer_, image,
+                              ImageState::render(),
+                              ImageState::present());
 
     frame->graphicsCommandBuffer_.end();
     auto waitStage = vk::PipelineStageFlags{vk::PipelineStageFlagBits::eColorAttachmentOutput};

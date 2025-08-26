@@ -20,12 +20,16 @@ public:
 
 private:
     std::optional<Window> window_;
+    std::optional<Window> window2_;
     std::optional<Gpu> gpu_;
-    std::optional<Buffer> vertex_buffer_, index_buffer_;
+    std::optional<vk::raii::Sampler> sampler_;
+    std::optional<Texture> texture_;
+    std::optional<Mesh> mesh_;
     std::vector<Buffer> uniform_buffers_;
     std::optional<Shader> vertex_shader_, fragment_shader_;
     std::vector<vk::raii::DescriptorSetLayout> descriptor_set_layouts_;
     std::optional<vk::raii::PipelineLayout> pipeline_layout_;
     std::optional<vk::raii::Pipeline> pipeline_;
     std::optional<Renderer> renderer_;
+    std::optional<Renderer> renderer2_;
 };
