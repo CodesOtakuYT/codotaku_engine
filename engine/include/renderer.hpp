@@ -30,8 +30,10 @@ class Renderer {
 public:
     Renderer(Gpu &gpu, Window &window);
 
-    void render(::vk::raii::Pipeline &graphicsPipeline, glm::vec4 clearColor, Buffer &vertex_buffer,
-                Buffer &index_buffer, uint32_t indexCount);
+    void render(vk::raii::Pipeline &graphicsPipeline, vk::raii::PipelineLayout &graphicsPipelineLayout,
+                glm::vec4 clearColor, Buffer &vertex_buffer,
+                Buffer &index_buffer, uint32_t indexCount, std::span<Buffer> uniformBuffers,
+                std::span<const std::byte> uniform);
 
 private:
     static constexpr size_t IN_FLIGHT_FRAME_COUNT = 2;

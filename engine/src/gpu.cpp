@@ -45,8 +45,10 @@ Gpu::Gpu(Window &compatibleWindow)
     std::array requiredExtensions = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
     };
-    vk::StructureChain<vk::DeviceCreateInfo, vk::PhysicalDeviceVulkan13Features> device_create_info;
+    vk::StructureChain<vk::DeviceCreateInfo, vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceVulkan14Features>
+            device_create_info;
     device_create_info.get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering = true;
+    device_create_info.get<vk::PhysicalDeviceVulkan14Features>().pushDescriptor = true;
 
     device_.emplace(*physicalDevice_, device_create_info.get<vk::DeviceCreateInfo>()
                     .setQueueCreateInfos({
@@ -203,8 +205,11 @@ auto Gpu::waitIdle() -> void {
     device_->waitIdle();
 }
 
-auto Gpu::createPipelineLayout() -> vk::raii::PipelineLayout {
-    return device_->createPipelineLayout(vk::PipelineLayoutCreateInfo{});
+auto Gpu::createPipelineLayout(
+    std::span<const vk::DescriptorSetLayout> descriptor_set_layouts) ->
+    vk::raii::PipelineLayout {
+    return device_->createPipelineLayout(vk::PipelineLayoutCreateInfo{}
+        .setSetLayouts(descriptor_set_layouts));
 }
 
 auto Gpu::createGraphicsPipeline(vk::raii::PipelineLayout &pipeline_layout, Shader &vertexShader,
@@ -268,5 +273,19 @@ auto Gpu::createStagingBuffer(std::span<const std::byte> data, vk::BufferUsageFl
 
     std::memcpy(allocInfo.pMappedData, data.data(), data.size());
 
-    return Buffer{vk::raii::Buffer{*device_, buf}, UniqueVmaAllocation{alloc, VmaAllocationDeleter{allocator_.get()}}};
+    return {
+        vk::raii::Buffer{*device_, buf},
+        UniqueVmaAllocation{alloc, VmaAllocationDeleter{allocator_.get()}},
+        allocInfo
+    };
 }
+
+auto Gpu::createDescriptorSetLayout(
+    std::span<vk::DescriptorSetLayoutBinding> bindings) -> vk::raii::DescriptorSetLayout {
+    return {
+        *device_, vk::DescriptorSetLayoutCreateInfo{}
+        .setBindings(bindings)
+        .setFlags(vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptor)
+    };
+}
+

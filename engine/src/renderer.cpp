@@ -69,12 +69,18 @@ Renderer::Renderer(Gpu &gpu, Window &window)
     }
 }
 
-void Renderer::render(vk::raii::Pipeline &graphicsPipeline, glm::vec4 clearColor, Buffer &vertex_buffer,
-                      Buffer &index_buffer, uint32_t indexCount) {
+void Renderer::render(vk::raii::Pipeline &graphicsPipeline, vk::raii::PipelineLayout &graphicsPipelineLayout,
+                      glm::vec4 clearColor, Buffer &vertex_buffer,
+                      Buffer &index_buffer, uint32_t indexCount, std::span<Buffer> uniformBuffers,
+                      std::span<const std::byte> uniform) {
     auto &frame = frameResources_[frameIndex_];
     gpu_.waitForFence({*frame->inFlightFence_});
     auto [image, imageView] = swapchain_.acquireImage(frame->imageAvailableSemaphore_);
     gpu_.resetFence({*frame->inFlightFence_});
+
+    auto uniformBuffer = &uniformBuffers[frameIndex_];
+    std::memcpy(uniformBuffer->allocation_info.pMappedData, uniform.data(), uniform.size());
+
 
     frame->graphicsCommandBuffer_.reset();
     frame->graphicsCommandBuffer_.begin(
@@ -105,6 +111,15 @@ void Renderer::render(vk::raii::Pipeline &graphicsPipeline, glm::vec4 clearColor
     frame->graphicsCommandBuffer_.bindPipeline(vk::PipelineBindPoint::eGraphics, graphicsPipeline);
     frame->graphicsCommandBuffer_.bindVertexBuffers(0, {*vertex_buffer.buffer}, {0});
     frame->graphicsCommandBuffer_.bindIndexBuffer(index_buffer.buffer, 0, vk::IndexType::eUint32);
+    vk::WriteDescriptorSet descriptor{};
+    descriptor
+            .setDescriptorType(vk::DescriptorType::eUniformBuffer)
+            .setDescriptorCount(1)
+            .setBufferInfo(vk::DescriptorBufferInfo{}
+                .setBuffer(uniformBuffer->buffer)
+                .setRange(vk::WholeSize));
+    frame->graphicsCommandBuffer_.pushDescriptorSet(vk::PipelineBindPoint::eGraphics, graphicsPipelineLayout, 0,
+                                                    descriptor);
     frame->graphicsCommandBuffer_.drawIndexed(indexCount, 1, 0, 0, 0);
     frame->graphicsCommandBuffer_.endRendering();
 

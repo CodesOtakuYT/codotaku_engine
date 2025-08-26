@@ -33,6 +33,7 @@ using UniqueVmaAllocation = std::unique_ptr<VmaAllocation, VmaAllocationDeleter>
 struct Buffer {
     vk::raii::Buffer buffer;
     UniqueVmaAllocation allocation;
+    VmaAllocationInfo allocation_info;
 };
 
 class Gpu {
@@ -72,7 +73,8 @@ public:
 
     auto waitIdle() -> void;
 
-    auto createPipelineLayout() -> vk::raii::PipelineLayout;
+    auto createPipelineLayout(
+        std::span<const vk::DescriptorSetLayout> descriptor_set_layouts) -> vk::raii::PipelineLayout;
 
     auto createGraphicsPipeline(vk::raii::PipelineLayout &pipeline_layout, Shader &vertexShader,
                                 Shader &fragmentShader,
@@ -81,6 +83,8 @@ public:
                                     VertexInputBindingDescription> binding_descriptions) -> vk::raii::Pipeline;
 
     auto createStagingBuffer(std::span<const std::byte> data, vk::BufferUsageFlags buffer_usage_flags) -> Buffer;
+
+    auto createDescriptorSetLayout(std::span<vk::DescriptorSetLayoutBinding> bindings) -> vk::raii::DescriptorSetLayout;
 
 private:
     shaderc::Compiler shaderCompiler_;
